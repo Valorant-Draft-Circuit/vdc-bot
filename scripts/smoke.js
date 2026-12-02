@@ -86,6 +86,7 @@ function loadWithBotLoaders(client) {
         [`loadButtons`, `src/interactions/buttons`],
         [`loadSelectMenus`, `src/interactions/selectMenus`],
         [`loadAutocomplete`, `src/interactions/autocomplete`],
+        [`loadModals`, `src/interactions/modals`],
         [`loadEvents`, `src/events`],
     ];
 
@@ -107,6 +108,7 @@ function validateHandlers(client) {
         [`slash command`, client.slashCommands, `src/interactions/commands`, `name`],
         [`button`, client.buttons, `src/interactions/buttons`, `id`],
         [`select menu`, client.selectMenus, `src/interactions/selectMenus`, `id`],
+        [`modal`, client.modals, `src/interactions/modals`, `id`],
     ];
 
     for (const [kind, collection, directory, key] of handlerSets) {
