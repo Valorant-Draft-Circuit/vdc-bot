@@ -50,8 +50,9 @@ async function undoSend(api, { kind, id, ticket }) {
             return `Undone: removed the comment from ${ticket}.`;
         }
 
-        const activity = await api.listActivity(id);
-        const creator = activity.find((row) => row.type === `create`)?.userId;
+        // the oldest row is the bot creating the task (its type differs between Kaneo versions)
+        const activity = [...await api.listActivity(id)].sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+        const creator = activity[0]?.userId;
         if (activity.some((row) => row.userId !== creator)) return `Someone has already worked on ${ticket} in Kaneo, so it wasn't deleted.`;
 
         await api.deleteTask(id);

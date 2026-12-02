@@ -56,7 +56,7 @@ async function undo(/** @type ButtonInteraction */ interaction, pendingId) {
 
     try {
         const content = await undoSend(kaneo.api, entry.undo);
-        logger.log(`INFO`, `\`${interaction.user.tag}\` undid a Kaneo send (${entry.undo.ticket})`);
+        logger.log(`INFO`, `\`${interaction.user.tag}\` clicked Undo on a Kaneo send: ${content}`);
         return await interaction.editReply({ content });
     } catch (error) {
         logger.log(`ERROR`, `Undoing a Kaneo send failed: ${error.message}`, error);
