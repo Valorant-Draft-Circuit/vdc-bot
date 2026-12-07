@@ -2,11 +2,14 @@ const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, time, Timest
 const { ChatInputCommandInteraction, GuildMember } = require(`discord.js`);
 
 
-const { Franchise, Player, Team, Transaction, ControlPanel } = require(`../../../../prisma`);
+const { Franchise, Player, Team, ControlPanel } = require(`../../../../prisma`);
+const { prisma } = require(`../../../../prisma/prismadb`);
+const { ControlPanelID } = require(`../../../../prisma/enums/_controlpanel`);
 const { CHANNELS, TransactionsNavigationOptions } = require(`../../../../utils/enums`);
-const { LeagueStatus, ContractStatus, TransactionType, Prisma } = require("@prisma/client");
+const { ContractStatus, TransactionType, Prisma } = require("@prisma/client");
 const { tierLabel } = require(`../../../helpers/transactions/formatTeam`);
 const { ACTIVE_SUB_WINDOW_MS } = require(`../../../helpers/transactions/activeSubWindow`);
+const { checkSubEligibility } = require(`../../../helpers/transactions/subEligibility`);
 
 /**
  * Calculate the team's MMR before and after a substitution and verify against the MMR cap.
@@ -46,7 +49,7 @@ async function getSubMMR(team, subIn, subOut) {
 }
 
 /**
- * Validate a substitution request and show the confirmation preview.
+ * Validate the substitution and show the inferred fixture and projected lineup MMR.
  * @param {ChatInputCommandInteraction<'cached'>} interaction The deferred slash-command interaction.
  * @param {GuildMember} subIn The incoming substitute.
  * @param {GuildMember} subOut The player being replaced.
@@ -63,14 +66,14 @@ async function requestSub(interaction, subIn, subOut) {
 
 
 	const team = await Team.getBy({ id: subOutData.team });
+	const { match, error: eligibilityError } = await checkSubEligibility({
+		userID: subInData.id, status: subInData.Status, team, season: await ControlPanel.getSeason(),
+	});
+	if (eligibilityError) return await interaction.editReply(eligibilityError);
 	const { error, oldMMR, newMMR, mmrCap } = await getSubMMR(team, subInData, subOutData);
 	if (error) return await interaction.editReply(error);
 	const franchise = await Franchise.getBy({ id: team.franchise });
 	const unsubTime = Math.round(Date.now() / 1000) + ACTIVE_SUB_WINDOW_MS / 1000;
-
-	// checks
-	if (![LeagueStatus.FREE_AGENT, LeagueStatus.RESTRICTED_FREE_AGENT].includes(subInData.Status.leagueStatus)) return await interaction.editReply(`This player is not a Free Agent/Restricted Free Agent and cannot be signed to ${team.name}!`);
-	if (subInData.Status.contractStatus === ContractStatus.ACTIVE_SUB) return await interaction.editReply(`This player is already an active sub and cannot sign another temporary contract!`);
 
 	// create the base embed
 	const embed = new EmbedBuilder({
@@ -80,12 +83,12 @@ async function requestSub(interaction, subIn, subOut) {
 		fields: [
 			{
 				name: `\u200B`,
-				value: `**Transaction**\n\`  Player Tag: \`\n\`   Player ID: \`\n\`         MMR: \`\n\`        Team: \`\n\`   Franchise: \`\n\`  Unsub Time: \`\n\` Sub Out Tag: \`\n\`  Sub Out ID: \``,
+				value: `**Transaction**\n\`  Player Tag: \`\n\`   Player ID: \`\n\`         MMR: \`\n\`        Team: \`\n\`   Franchise: \`\n\`  Unsub Time: \`\n\` Sub Out Tag: \`\n\`  Sub Out ID: \`\n\`   Match Day: \`\n\`    Match ID: \``,
 				inline: true,
 			},
 			{
 				name: `\u200B`,
-				value: `SUB\n${subIn}\n\`${subIn.id}\`\n\`${oldMMR} => ${newMMR} / ${mmrCap}\`\n${team.name}\n${franchise.name}\n${time(unsubTime, TimestampStyles.ShortTime)} (${time(unsubTime, TimestampStyles.RelativeTime)})\n${subOut}\n\`${subOut.id}\``,
+				value: `SUB\n${subIn}\n\`${subIn.id}\`\n\`${oldMMR} => ${newMMR} / ${mmrCap}\`\n${team.name}\n${franchise.name}\n${time(unsubTime, TimestampStyles.ShortTime)} (${time(unsubTime, TimestampStyles.RelativeTime)})\n${subOut}\n\`${subOut.id}\`\n${match.matchDay ?? `Preseason`}\n\`${match.matchID}\``,
 				inline: true,
 			},
 		],
@@ -110,7 +113,63 @@ async function requestSub(interaction, subIn, subOut) {
 }
 
 /**
- * Apply the substitution from the preview and announce the result.
+ * Recheck match-day eligibility and commit the assignment in one transaction.
+ * @param {string} userID The substitute's internal player ID.
+ * @param {string} subbedOutID The outgoing player's internal player ID.
+ * @param {import('@prisma/client').Teams} team The team receiving the substitute.
+ * @param {number} matchID The match shown in the preview.
+ * @returns {Promise<{ error?: string }>} An empty object after commit or a validation error message.
+ * @throws {Error} If a database error prevents the assignment from being stored.
+ */
+async function commitSub(userID, subbedOutID, team, matchID) {
+	/**
+	 * Recheck and store the assignment in a single serializable transaction.
+	 * @returns {Promise<{ error?: string }>} The result of this attempt.
+	 */
+	const commit = () => prisma.$transaction(async db => {
+		const [seasonSetting, status, outgoing] = await Promise.all([
+			db.controlPanel.findUniqueOrThrow({ where: { id: ControlPanelID.SEASON } }),
+			db.status.findUnique({ where: { userID } }),
+			db.user.findUnique({ where: { id: subbedOutID }, select: { team: true } }),
+		]);
+		if (outgoing?.team !== team.id) return { error: `The roster changed after the preview. Run /transactions sub again.` };
+
+		const season = Number(seasonSetting.value);
+		const { error } = await checkSubEligibility({ userID, status, team, season, matchID, db });
+		if (error) return { error };
+
+		// Keep the match reservation, expiry timestamp, and roster changes together.
+		await db.transaction.create({
+			data: {
+				type: TransactionType.SUB,
+				season,
+				userID,
+				team: team.id,
+				franchise: team.franchise,
+				tier: team.tier,
+				details: JSON.stringify({ subbedOutID, matchID }),
+			},
+		});
+		await db.user.update({
+			where: { id: userID },
+			data: { team: team.id, Status: { update: { contractStatus: ContractStatus.ACTIVE_SUB } } },
+		});
+		await db.status.updateMany({
+			where: { userID: subbedOutID, contractStatus: ContractStatus.SIGNED },
+			data: { contractStatus: ContractStatus.SUBBED_OUT },
+		});
+		return {};
+	}, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+
+	// Retry once with fresh eligibility if another confirmation committed first.
+	return commit().catch(error => {
+		if (error.code === `P2034`) return commit();
+		throw error;
+	});
+}
+
+/**
+ * Recheck the preview's MMR and match eligibility, then apply and announce the substitution.
  * @param {import('discord.js').ButtonInteraction<'cached'>} interaction The deferred Confirm button interaction.
  * @returns {Promise<import('discord.js').Message | void>} An error reply if confirmation fails.
  */
@@ -120,6 +179,10 @@ async function confirmSub(interaction) {
 		.split(`\n`);
 	const playerID = data[2];
 	const subbedOutDiscordID = data[8];
+	const matchID = Number(data[10]);
+	if (!Number.isInteger(matchID) || matchID <= 0) {
+		return await interaction.editReply(`This preview is missing its scheduled match. Run /transactions sub again.`);
+	}
 
 	const player = await Player.getBy({ discordID: playerID });
 	const subbedOutPlayer = await Player.getBy({ discordID: subbedOutDiscordID });
@@ -137,25 +200,13 @@ async function confirmSub(interaction) {
 	const { error } = await getSubMMR(team, player, subbedOutPlayer);
 	if (error) return await interaction.editReply(error);
 
-	// auto-unsub is dated from the SUB row, so record it first: if it fails, abort before anything commits
 	try {
-		await Transaction.log({
-			type: TransactionType.SUB,
-			userID: player.id,
-			teamID: team.id,
-			franchiseID: franchise.id,
-			tier: team.tier,
-			details: { subbedOutID: subbedOutPlayer.id },
-		});
+		const result = await commitSub(player.id, subbedOutPlayer.id, team, matchID);
+		if (result.error) return await interaction.editReply(result.error);
 	} catch (error) {
-		logger.log(`ERROR`, `Failed to record SUB transaction; aborting sub`, error.stack);
+		logger.log(`ERROR`, `Failed to commit substitution`, error.stack);
 		return await interaction.editReply(`There was an error while recording the substitution. No changes were made.`);
 	}
-
-	const updatedPlayer = await Transaction.sub({ userID: player.id, teamID: team.id, tier: team.tier });
-	if (updatedPlayer.team !== team.id) return await interaction.editReply(`There was an error while attempting to sub the player. The database was not updated.`);
-
-	await Transaction.markSubbedOut(subbedOutPlayer.id);
 
 	const embed = interaction.message.embeds[0];
 	const embedEdits = new EmbedBuilder(embed);
