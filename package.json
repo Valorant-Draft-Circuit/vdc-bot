@@ -8,6 +8,7 @@
     "deploy": "pnpm run cache && pnpm run start",
     "compile": "tsc -p tsconfig.json",
     "smoke": "node scripts/smoke.js",
+    "test": "node --test \"test/**/*.test.js\"",
     "cache": "node ./cache/cache.js",
     "dev:start": "nodemon --no-warnings --ignore ./cache/ --ignore ./bin/ bot.js",
     "dev:compile": "pnpm run cache && tsc -w -p tsconfig.json",
