@@ -95,13 +95,6 @@ async function singleWelcome(/** @type ChatInputCommandInteraction */ interactio
     const mmrShow = await ControlPanel.getMMRDisplayState();
     const mmrBase = Math.round(playerData.PrimaryRiotAccount.MMR.mmrBase);
 
-    await prisma.user.update({
-        where: { id: playerData.id },
-        data: {
-            PrimaryRiotAccount: { update: { data: { MMR: { update: { data: { mmrEffective: mmrBase } } } } } },
-        }
-    });
-
     if (mmrShow) {
         const tierLines = await ControlPanel.getMMRCaps(`PLAYER`);
         switch (true) {
