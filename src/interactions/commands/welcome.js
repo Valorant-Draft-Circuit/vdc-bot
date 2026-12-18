@@ -93,34 +93,27 @@ async function singleWelcome(/** @type ChatInputCommandInteraction */ interactio
 
     // if MMR is allowed to be shown, set tier roles, otherwise, just silently update the database with clean rounded value
     const mmrShow = await ControlPanel.getMMRDisplayState();
-    const mmrBase = Math.round(playerData.PrimaryRiotAccount.MMR.mmrBase);
-
-    await prisma.user.update({
-        where: { id: playerData.id },
-        data: {
-            PrimaryRiotAccount: { update: { data: { MMR: { update: { data: { mmrEffective: mmrBase } } } } } },
-        }
-    });
+    const mmrEffective = Math.round(playerData.PrimaryRiotAccount.MMR.mmrEffective);
 
     if (mmrShow) {
         const tierLines = await ControlPanel.getMMRCaps(`PLAYER`);
         switch (true) {
-            case (tierLines.RECRUIT.min < mmrBase && mmrBase < tierLines.RECRUIT.max):
+            case (tierLines.RECRUIT.min < mmrEffective && mmrEffective < tierLines.RECRUIT.max):
                 await guildMember.roles.add([ROLES.TIER.RECRUIT, ROLES.TIER.RECRUIT_FREE_AGENT]);
                 break;
-            case (tierLines.PROSPECT.min < mmrBase && mmrBase < tierLines.PROSPECT.max):
+            case (tierLines.PROSPECT.min < mmrEffective && mmrEffective < tierLines.PROSPECT.max):
                 await guildMember.roles.add([ROLES.TIER.PROSPECT, ROLES.TIER.PROSPECT_FREE_AGENT]);
                 break;
-            case tierLines.APPRENTICE.min < mmrBase && mmrBase < tierLines.APPRENTICE.max:
+            case tierLines.APPRENTICE.min < mmrEffective && mmrEffective < tierLines.APPRENTICE.max:
                 await guildMember.roles.add([ROLES.TIER.APPRENTICE, ROLES.TIER.APPRENTICE_FREE_AGENT]);
                 break;
-            case tierLines.EXPERT.min < mmrBase && mmrBase < tierLines.EXPERT.max:
+            case tierLines.EXPERT.min < mmrEffective && mmrEffective < tierLines.EXPERT.max:
                 await guildMember.roles.add([ROLES.TIER.EXPERT, ROLES.TIER.EXPERT_FREE_AGENT]);
                 break;
-            case tierLines.LEGEND.min < mmrBase && mmrBase < tierLines.LEGEND.max:
+            case tierLines.LEGEND.min < mmrEffective && mmrEffective < tierLines.LEGEND.max:
                 await guildMember.roles.add([ROLES.TIER.LEGEND, ROLES.TIER.LEGEND_FREE_AGENT]);
                 break;
-            case tierLines.MYTHIC.min < mmrBase && mmrBase < tierLines.MYTHIC.max:
+            case tierLines.MYTHIC.min < mmrEffective && mmrEffective < tierLines.MYTHIC.max:
                 await guildMember.roles.add([ROLES.TIER.MYTHIC, ROLES.TIER.MYTHIC_FREE_AGENT]);
                 break;
         }
